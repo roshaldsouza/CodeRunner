@@ -2,16 +2,31 @@ import subprocess
 import tempfile
 import os
 import time
+import sys
 
-def execute_code(code: str, timeout: int = 5) -> dict:
+def get_preexec_fn(memory_limit_mb: int = 64):
     """
-    Writes code to a temp file, runs it in a subprocess,
-    captures stdout/stderr, and measures execution time.
+    Returns a function that sets resource limits.
+    This runs INSIDE the child process before exec.
+    Only works on Linux/Mac - not Windows.
     """
+    if sys.platform == "win32":
+        return None  # resource module doesn't exist on Windows
 
-    # write user code to a temporary file
-    # we use a temp file instead of passing code directly
-    # because subprocess needs a file path to execute
+    import resource
+
+    def limit_resources():
+        # max memory in bytes
+        memory_bytes = memory_limit_mb * 1024 * 1024
+        resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
+
+        # max CPU time in seconds
+        resource.setrlimit(resource.RLIMIT_CPU, (5, 5))
+
+    return limit_resources
+
+
+def execute_code(code: str, timeout: int = 5, memory_limit_mb: int = 64) -> dict:
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".py",
@@ -23,10 +38,12 @@ def execute_code(code: str, timeout: int = 5) -> dict:
     try:
         start = time.perf_counter()
 
-        result = subprocess.run(["python", temp_path],
-            capture_output=True,   # captures stdout and stderr
-            text=True,             # returns strings, not bytes
-            timeout=timeout        # kills process after N seconds
+        result = subprocess.run(
+            ["python", temp_path],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            preexec_fn=get_preexec_fn(memory_limit_mb)  # ← sandbox
         )
 
         end = time.perf_counter()
@@ -49,6 +66,14 @@ def execute_code(code: str, timeout: int = 5) -> dict:
             "status": "timeout"
         }
 
+    except MemoryError:
+        return {
+            "stdout": "",
+            "stderr": "Memory limit exceeded",
+            "exit_code": -1,
+            "execution_time_ms": 0,
+            "status": "memory_limit"
+        }
+
     finally:
-        # always clean up the temp file
         os.unlink(temp_path)
